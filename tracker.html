@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Christchurch Group Flight Tracker</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+  />
+  <style>
+    body { margin:0; font-family: Arial, sans-serif; background:#0f1220; color:#e8edf3; }
+    .container { max-width:1100px; margin:20px auto; padding:0 16px; }
+    h2 { margin:0 0 12px; }
+    #map { height:500px; border-radius:10px; }
+    .panel { background:#161a2b; border:1px solid #29304a; border-radius:10px; padding:12px; margin-top:12px; }
+    .row { display:flex; justify-content:space-between; padding:6px 8px; background:#1a1f35; border-radius:8px; margin-bottom:6px; }
+    .dot { width:10px; height:10px; border-radius:50%; display:inline-block; margin-right:6px; }
+    .dot.ok { background:#7bd389; } .dot.warn { background:#ffd166; } .dot.bad { background:#ff6b6b; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>Christchurch Arrivals — Group Flight Tracker</h2>
+    <div id="map"></div>
+
+    <div class="panel">
+      <h3>Tracked Flights (with Passenger Names)</h3>
+      <div id="flightList"></div>
+    </div>
+
+    <div class="panel">
+      <h3>Scheduled Flight Info</h3>
+      <ul id="scheduleList"></ul>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    // === CONFIG ===
+    const TRACKED_CALLSIGNS = ['AAL35', 'SIA401', 'SQ297', 'FJI811', 'FJI451', 'SIA525'];
+
+    const PASSENGER_MAP = {
+      'AAL35': 'Ramesh',
+      'SIA401': 'Kundan',
+      'SQ297': 'Kundan',
+      'FJI811': 'Mahesh',
+      'FJI451': 'Mahesh',
+      'SIA525': 'Ramani+Murthy' // ADDED Ramani+Murthy
+    };
+
+    const SCHEDULED_FLIGHTS = {
+      'AAL35': { departure:'2025-12-09 23:00 DFW', arrival:'2025-12-10 17:30 AKL' },
+      'SIA401': { departure:'2025-12-10 09:45 DEL', arrival:'2025-12-10 17:30 SIN' },
+      'SQ297': { departure:'2025-12-11 19:45 SIN', arrival:'2025-12-12 09:20 CHC' },
+      'FJI811': { departure:'2025-12-10 23:00 LAX', arrival:'2025-12-11 06:00 NAN' },
+      'FJI451': { departure:'2025-12-11 08:30 NAN', arrival:'2025-12-11 12:00 CHC' },
+      'SIA525': { departure:'2025-12-10 09:50 MAA', arrival:'2025-12-10 16:55 SIN' } // ADDED SIA525 SCHEDULE
+    };
+
+    const ACTIVE_TODAY = ['AAL35', 'SIA401', 'FJI811', 'SIA525']; // ADDED SIA525
+
+
+    // === MAP SETUP ===
+    const map = L.map('map').setView([-43.489,172.536],8);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+      maxZoom:18, attribution:'© OpenStreetMap contributors'
+    }).addTo(map);
+    L.circleMarker([-43.489,172.536],{radius:6,color:'#4fd1c5',fillColor:'#4fd1c5',fillOpacity:0.9})
+      .addTo(map).bindTooltip('Christchurch Airport (CHC)');
+
+    let markers = {};
+
+    // === UI RENDERING ===
+    function renderFlightList(statusMap={}) {
+      const list=document.getElementById('flightList');
+      list.innerHTML='';
+      TRACKED_CALLSIGNS.forEach(cs=>{
+        const passenger=PASSENGER_MAP[cs]||'Unknown';
+        const row=document.createElement('div');
+        row.className='row';
+        
+        // Logic to determine display status
+        if (ACTIVE_TODAY.includes(cs)) {
+            const info=statusMap[cs]||{status:'searching',text:'Searching…'};
+            const dotClass=info.status==='tracked'?'ok':info.status==='searching'?'warn':'bad';
+            row.innerHTML=`<div><span class="dot ${dotClass}"></span><strong>${passenger}</strong> (${cs})</div>
+                           <div>${info.text}</div>`;
+        } else {
+            let displayStatus;
+            if (statusMap[cs] && statusMap[cs].status === 'tracked') {
+                 displayStatus = statusMap[cs].text;
+            } else {
+                displayStatus = 'Future';
+            }
+            
+            row.innerHTML=`<div><span class="dot warn"></span><strong>${passenger}</strong> (${cs})</div>
+                           <div>${displayStatus}</div>`;
+        }
+        
+        list.appendChild(row);
+      });
+    }
+
+    function renderScheduleList() {
+      const ul=document.getElementById('scheduleList');
+      ul.innerHTML='';
+      Object.keys(SCHEDULED_FLIGHTS).forEach(cs=>{
+        const p=PASSENGER_MAP[cs]||'Unknown';
+        const sched=SCHEDULED_FLIGHTS[cs];
+        const li=document.createElement('li');
+        li.textContent=`${p} — ${cs}: Dep ${sched.departure}, Arr ${sched.arrival}`;
+        ul.appendChild(li);
+      });
+    }
+
+    renderFlightList();
+    renderScheduleList();
+
+    // === LIVE REFRESH ===
+    async function refresh() {
+      const url=`https://opensky-network.org/api/states/all`; 
+      let states=[];
+      try {
+        const res=await fetch(url);
+        const json=await res.json(); 
+        states=json.states||[];
+      } catch(e){ console.warn('Refresh failed',e); }
+
+      const normalized={};
+      states.forEach(s=>{
+        const cs=(s[1]||'').trim().toUpperCase();
+        if(cs) normalized[cs]=s;
+      });
+
+      const statusMap={};
+      TRACKED_CALLSIGNS.forEach(cs=>{
+        const key=cs.toUpperCase();
+        if(normalized[key]){
+          const s=normalized[key];
+          const lon=s[5], lat=s[6];
+          if(!markers[key]){
+            markers[key]=L.circleMarker([lat,lon],{radius:6,color:'#7bd389',fillColor:'#7bd389',fillOpacity:0.9})
+              .addTo(map).bindPopup(`${PASSENGER_MAP[key]||'Unknown'} (${key})`);
+          } else {
+            // Update marker position and color for live flight
+            markers[key].setLatLng([lat,lon]).setStyle({color:'#7bd389',fillColor:'#7bd389'});
+          }
+          statusMap[key]={status:'tracked',text:'Tracked'};
+        } else {
+          statusMap[key]={status:'searching',text:'Searching…'};
+        }
+      });
+      renderFlightList(statusMap);
+    }
+
+    setInterval(refresh,20000);
+    refresh();
+  </script>
+</body>
+</html>
